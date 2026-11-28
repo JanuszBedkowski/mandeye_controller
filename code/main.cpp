@@ -17,6 +17,7 @@
 #include "extras_monitor.h"
 #include "gnss.h"
 #include "publisher.h"
+#include "service_restart.h"
 #include <fstream>
 #include <gpios.h>
 #include <iostream>
@@ -815,6 +816,12 @@ struct PistacheServerHandler : public Http::Handler
 		{
 			mandeye::TriggerStopScan();
 			writer.send(Http::Code::Ok, "");
+			return;
+		}
+		else if(request.resource() == "/trig/restart")
+		{
+			writer.send(Http::Code::Ok, "restarting");
+			mandeye::RequestServiceRestart();
 			return;
 		}
 		writer.send(Http::Code::Ok, gINDEX_HTMData);
