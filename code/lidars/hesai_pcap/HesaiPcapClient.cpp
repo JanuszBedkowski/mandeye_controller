@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,7 @@ namespace
 {
 constexpr uint16_t kHesaiUdpPort = 2368; // same as HesaiClient
 constexpr const char* kDefaultLidarIp = "192.168.1.201"; // same as HesaiClient
+constexpr int kDefaultZstdLevel = 3; // ~8x smaller files, ~5% of one Pi core at 10 MB/s
 
 // PTC 1.0 (hesai_sdk libhesai/PtcParser/include/ptc_1_0_parser.h): header 0x47 0x74, command, return code,
 // big-endian payload length, then the payload
@@ -140,9 +142,41 @@ HesaiPcapClient::HesaiPcapClient()
 {
 	const char* lidarIp = std::getenv("MANDEYE_HESAI_LIDAR_IP");
 	m_lidarIp = lidarIp != nullptr ? lidarIp : kDefaultLidarIp;
+	// zstd compressed .pcap.zstd by default; MANDEYE_PCAP_ZSTD: 0 / off / false / no: plain .pcap, a number: that level
+	int zstdLevel = kDefaultZstdLevel;
+	if(const char* zstd = std::getenv("MANDEYE_PCAP_ZSTD"); zstd != nullptr)
+	{
+		const std::string value = zstd;
+		if(!value.empty() && std::all_of(value.begin(), value.end(), ::isdigit))
+		{
+			zstdLevel = std::atoi(value.c_str());
+		}
+		else if(value == "off" || value == "false" || value == "no")
+		{
+			zstdLevel = 0;
+		}
+	}
+	m_recorder.setZstdLevel(zstdLevel);
+	std::cout << "HesaiPcapClient: "
+			  << (m_recorder.zstdLevel() > 0 ? "zstd level " + std::to_string(m_recorder.zstdLevel()) + ", .pcap.zstd files" : "uncompressed .pcap files")
+			  << std::endl;
 	m_recorder.setPacketCallback([this](const uint8_t* data, size_t size, const timespec& receiveTime) { onPacket(data, size, receiveTime); });
-	m_recorder.setFileFinishedCallback([](const std::string& path, bool ok, uint64_t packets) {
-		std::cout << "HesaiPcapClient: " << (ok ? "saved " : "FAILED to save ") << path << " (" << packets << " packets)" << std::endl;
+	m_recorder.setFileFinishedCallback([](const std::string& path, bool ok, const PcapUdpRecorder::FileStats& stats) {
+		char line[256];
+		snprintf(line,
+				 sizeof(line),
+				 " (%llu packets, %.1f MB -> %.1f MB = %.2fx, save %.3f s [compress %.3f, write %.3f, sync %.3f] of %.1f s = %.1f%%)",
+				 static_cast<unsigned long long>(stats.packets),
+				 stats.bytesRaw / 1e6,
+				 stats.bytesOnDisk / 1e6,
+				 stats.compressionRatio(),
+				 stats.saveSec(),
+				 stats.compressSec,
+				 stats.writeSec,
+				 stats.syncSec,
+				 stats.durationSec,
+				 stats.savePercent());
+		std::cout << "HesaiPcapClient: " << (ok ? "saved " : "FAILED to save ") << path << line << std::endl;
 		// per-chunk beep once the pcap is on disk; on its own thread, the beep blocks and must not hold up the writer
 		std::thread([path, ok]() { onChunkSaved(path, ok); }).detach();
 	});
@@ -240,7 +274,8 @@ std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> HesaiPcapClient::retrieveData
 
 void HesaiPcapClient::startRawChunk(const std::string& directory, int chunk)
 {
-	m_recorder.startFile(getPcapFilePath(directory, chunk)); // first: the call time is the file boundary
+	// first: the call time is the file boundary
+	m_recorder.startFile(getPcapFilePath(directory, chunk) + (m_recorder.zstdLevel() > 0 ? ".zstd" : ""));
 	if(directory != m_correctionDirectory)
 	{
 		m_correctionDirectory = directory; // once per scan directory (continuous or stop scans)

@@ -14,8 +14,9 @@
 
 namespace mandeye
 {
-//! Hesai PandarXT (XT32 / XT32M2X, UDP protocol 6.1) client that records the raw UDP stream to lidarNNNN.pcap instead of
-//! decoding points on the device. Points are produced offline from the pcap files (with the lidar's correction file).
+//! Hesai PandarXT (XT32 / XT32M2X, UDP protocol 6.1) client that records the raw UDP stream to lidarNNNN.pcap.zstd
+//! (zstd level 3; MANDEYE_PCAP_ZSTD=0 for plain lidarNNNN.pcap, another number for that level) instead of decoding points
+//! on the device. Points are produced offline from the pcap files (with the lidar's correction file).
 //!
 //! Each packet is only inspected, not decoded: its tail gives the lidar time (for isSynced() and the timestamp provider)
 //! and the UDP sequence number (for counting packets lost before they reached the recorder).

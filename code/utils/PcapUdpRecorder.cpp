@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <zstd.h>
 
 namespace mandeye
 {
@@ -76,6 +77,11 @@ timespec nowRealtime()
 	timespec ts{};
 	clock_gettime(CLOCK_REALTIME, &ts);
 	return ts;
+}
+
+double secondsSince(std::chrono::steady_clock::time_point start)
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
 bool isBefore(const timespec& a, const timespec& b)
@@ -160,6 +166,38 @@ bool writeAll(int fd, const void* data, size_t size)
 	return true;
 }
 } // namespace
+
+void PcapUdpRecorder::FileStats::add(const FileStats& other)
+{
+	packets += other.packets;
+	bytesRaw += other.bytesRaw;
+	bytesOnDisk += other.bytesOnDisk;
+	durationSec += other.durationSec;
+	compressSec += other.compressSec;
+	writeSec += other.writeSec;
+	syncSec += other.syncSec;
+}
+
+nlohmann::json PcapUdpRecorder::FileStats::toJson() const
+{
+	nlohmann::json json;
+	json["packets"] = packets;
+	json["bytes_raw"] = bytesRaw;
+	json["bytes_on_disk"] = bytesOnDisk;
+	json["compression_ratio"] = compressionRatio();
+	json["duration_sec"] = durationSec;
+	json["compress_sec"] = compressSec;
+	json["write_sec"] = writeSec;
+	json["sync_sec"] = syncSec;
+	json["save_sec"] = saveSec();
+	json["save_percent"] = savePercent();
+	return json;
+}
+
+void PcapUdpRecorder::setZstdLevel(int level)
+{
+	m_zstdLevel = std::clamp(level, 0, ZSTD_maxCLevel());
+}
 
 PcapUdpRecorder::PcapUdpRecorder(uint16_t port, size_t maxQueuedBytes)
 	: m_port(port)
@@ -321,7 +359,11 @@ void PcapUdpRecorder::enqueue(WriterItem&& item)
 
 void PcapUdpRecorder::reportError(const std::string& what)
 {
-	const std::string message = what + ": " + std::strerror(errno);
+	setError(what + ": " + std::strerror(errno));
+}
+
+void PcapUdpRecorder::setError(const std::string& message)
+{
 	std::cerr << "PcapUdpRecorder: " << message << std::endl;
 	std::lock_guard<std::mutex> lock(m_statusMutex);
 	m_lastError = message;
@@ -493,11 +535,67 @@ void PcapUdpRecorder::writerLoop()
 {
 	int fd = -1;
 	std::string filePath; // the file being written, for the finished callback
-	uint64_t filePackets = 0;
-	auto notifyFinished = [&](const std::string& path, bool ok, uint64_t packets) {
+	FileStats fileStats;
+	auto fileOpened = std::chrono::steady_clock::now();
+	ZSTD_CCtx* zstd = nullptr;
+	std::vector<uint8_t> zstdOut;
+	if(m_zstdLevel > 0)
+	{
+		zstd = ZSTD_createCCtx();
+		ZSTD_CCtx_setParameter(zstd, ZSTD_c_compressionLevel, m_zstdLevel);
+		ZSTD_CCtx_setParameter(zstd, ZSTD_c_checksumFlag, 1);
+		zstdOut.resize(ZSTD_CStreamOutSize());
+	}
+	auto writeTimed = [&](const void* data, size_t size) {
+		const auto start = std::chrono::steady_clock::now();
+		const bool ok = writeAll(fd, data, size);
+		fileStats.writeSec += secondsSince(start);
+		if(ok)
+		{
+			fileStats.bytesOnDisk += size;
+			m_bytesOnDisk += size;
+		}
+		return ok;
+	};
+	// Writes pcap bytes, through the compressor when enabled; endFrame flushes and ends the zstd frame.
+	auto writeOut = [&](const void* data, size_t size, bool endFrame) {
+		if(zstd != nullptr)
+		{
+			ZSTD_inBuffer in{data, size, 0};
+			const ZSTD_EndDirective mode = endFrame ? ZSTD_e_end : ZSTD_e_continue;
+			while(true)
+			{
+				ZSTD_outBuffer out{zstdOut.data(), zstdOut.size(), 0};
+				const auto start = std::chrono::steady_clock::now();
+				const size_t remaining = ZSTD_compressStream2(zstd, &out, &in, mode);
+				fileStats.compressSec += secondsSince(start);
+				if(ZSTD_isError(remaining))
+				{
+					setError(std::string("zstd: ") + ZSTD_getErrorName(remaining));
+					return false;
+				}
+				if(out.pos > 0 && !writeTimed(zstdOut.data(), out.pos))
+				{
+					return false;
+				}
+				if(endFrame ? remaining == 0 : in.pos == in.size)
+				{
+					return true;
+				}
+			}
+		}
+		return endFrame || writeTimed(data, size);
+	};
+	auto notifyFinished = [&](const std::string& path, bool ok) {
+		{
+			std::lock_guard<std::mutex> lock(m_statusMutex);
+			m_currentFile.clear();
+			m_lastFileStats = fileStats;
+			m_totalStats.add(fileStats);
+		}
 		if(m_fileFinishedCallback)
 		{
-			m_fileFinishedCallback(path, ok, packets);
+			m_fileFinishedCallback(path, ok, fileStats);
 		}
 	};
 	auto finishFile = [&]() {
@@ -506,6 +604,14 @@ void PcapUdpRecorder::writerLoop()
 			return;
 		}
 		bool ok = true;
+		if(!writeOut(nullptr, 0, true))
+		{
+			m_writeErrors++;
+			reportError("write " + filePath);
+			ok = false;
+		}
+		fileStats.durationSec = secondsSince(fileOpened);
+		const auto syncStart = std::chrono::steady_clock::now();
 		if(fdatasync(fd) != 0)
 		{
 			m_writeErrors++;
@@ -518,24 +624,18 @@ void PcapUdpRecorder::writerLoop()
 			reportError("close " + filePath);
 			ok = false;
 		}
+		fileStats.syncSec += secondsSince(syncStart);
 		fd = -1;
 		m_filesWritten++;
-		{
-			std::lock_guard<std::mutex> lock(m_statusMutex);
-			m_currentFile.clear();
-		}
-		notifyFinished(filePath, ok && filePackets > 0, filePackets);
+		notifyFinished(filePath, ok && fileStats.packets > 0);
 	};
 	auto abandonFile = [&](const std::string& what) {
 		m_writeErrors++;
 		reportError(what);
 		::close(fd);
 		fd = -1;
-		{
-			std::lock_guard<std::mutex> lock(m_statusMutex);
-			m_currentFile.clear();
-		}
-		notifyFinished(filePath, false, filePackets);
+		fileStats.durationSec = secondsSince(fileOpened);
+		notifyFinished(filePath, false);
 	};
 
 	while(true)
@@ -560,17 +660,23 @@ void PcapUdpRecorder::writerLoop()
 		{
 			finishFile();
 			filePath = item.path;
-			filePackets = 0;
+			fileStats = FileStats{};
+			fileOpened = std::chrono::steady_clock::now();
+			if(zstd != nullptr)
+			{
+				ZSTD_CCtx_reset(zstd, ZSTD_reset_session_only); // drops a frame left unfinished by a failed file
+			}
 			fd = ::open(item.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 			if(fd < 0)
 			{
 				m_writeErrors++;
 				reportError("open " + item.path);
-				notifyFinished(item.path, false, 0);
+				notifyFinished(item.path, false);
 				continue;
 			}
 			const PcapGlobalHeader header{kPcapMagicNanoseconds, 2, 4, 0, 0, 65535, kLinkTypeEthernet};
-			if(!writeAll(fd, &header, sizeof(header)))
+			fileStats.bytesRaw += sizeof(header);
+			if(!writeOut(&header, sizeof(header), false))
 			{
 				abandonFile("write " + item.path);
 				continue;
@@ -585,7 +691,7 @@ void PcapUdpRecorder::writerLoop()
 				m_packetsLostWriteError += item.packets; // the file could not be opened or a write failed
 				continue;
 			}
-			if(!writeAll(fd, item.data.data(), item.data.size()))
+			if(!writeOut(item.data.data(), item.data.size(), false))
 			{
 				m_packetsLostWriteError += item.packets;
 				abandonFile("write");
@@ -593,7 +699,8 @@ void PcapUdpRecorder::writerLoop()
 			}
 			m_packetsWritten += item.packets;
 			m_bytesWritten += item.data.size();
-			filePackets += item.packets;
+			fileStats.packets += item.packets;
+			fileStats.bytesRaw += item.data.size();
 		}
 		else
 		{
@@ -601,6 +708,7 @@ void PcapUdpRecorder::writerLoop()
 		}
 	}
 	finishFile();
+	ZSTD_freeCCtx(zstd);
 }
 
 nlohmann::json PcapUdpRecorder::produceStatus() const
@@ -622,6 +730,13 @@ nlohmann::json PcapUdpRecorder::produceStatus() const
 	status["packets_lost_write_error"] = m_packetsLostWriteError.load();
 	status["packets_truncated"] = m_packetsTruncated.load();
 	status["bytes_written"] = m_bytesWritten.load();
+	status["bytes_on_disk"] = m_bytesOnDisk.load();
+	status["zstd_level"] = m_zstdLevel;
+	{
+		std::lock_guard<std::mutex> lock(m_statusMutex);
+		status["last_file"] = m_lastFileStats.toJson();
+		status["total"] = m_totalStats.toJson();
+	}
 	status["files_written"] = m_filesWritten.load();
 	status["write_errors"] = m_writeErrors.load();
 	{

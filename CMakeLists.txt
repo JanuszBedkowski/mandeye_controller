@@ -169,6 +169,15 @@ set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 
 target_link_libraries(control_program pthread ${LIDAR_LIBRARIES} pistache atomic laszip ${LIBSERIAL_LIBRARY} minea gpiod zmq)
 
+# zstd compression of the HESAI_PCAP files, apt install libzstd-dev
+find_path(ZSTD_INCLUDE_DIR zstd.h)
+find_library(ZSTD_LIBRARY zstd)
+if(NOT ZSTD_INCLUDE_DIR OR NOT ZSTD_LIBRARY)
+    message(FATAL_ERROR "zstd not found, install libzstd-dev")
+endif()
+target_include_directories(control_program PRIVATE ${ZSTD_INCLUDE_DIR})
+target_link_libraries(control_program ${ZSTD_LIBRARY})
+
 if(MANDEYE_USE_TRACY)
     target_link_libraries(control_program TracyClient)
     target_compile_definitions(control_program PRIVATE TRACY_ENABLE)
@@ -221,6 +230,6 @@ set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "mandeye-multisensor")
 set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}-${GIT_HASH}-${MANDEYE_HARDWARE_HEADER}-${SYSTEM_ARCH}")
 set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev, libzstd1")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postinst")
 include(CPack)

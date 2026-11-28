@@ -220,6 +220,12 @@ The software supports different SDKs for the Lidar:
 | Hesai SDK | `HESAI` | Hesai SDK 2.0 (PandarXT / XT32M2X), points decoded on the device                 |
 | Hesai pcap | `HESAI_PCAP` | Built in, no SDK: records the raw PandarXT UDP stream to `lidarNNNN.pcap` instead of LAZ; points are decoded offline |
 
+`HESAI_PCAP` compresses its files with zstd level 3 by default (`libzstd-dev` is required to build) into
+`lidarNNNN.pcap.zstd`; `zstd -d lidar0000.pcap.zstd -o lidar0000.pcap` restores the plain pcap. `MANDEYE_PCAP_ZSTD=0`
+(or `off`) records plain `lidarNNNN.pcap` instead, any other number sets the zstd level. The status
+(`HesaiPcapClient.recorder.last_file` / `total`) and the log show per file how long saving took (compression, writes,
+final fdatasync) as seconds and as a percentage of the time the file was open, and the compression ratio.
+
 Those are shared libraries that are loaded at runtime.
 You can set the SDK to use in two ways:
 1. By setting the `MANDEYE_LIDAR_SDK` environment variable to `LIVOX_SDK2` or `OUSTER`.
@@ -229,6 +235,30 @@ You can set the SDK to use in two ways:
   "lidar_sdk": "LIVOX_SDK2"
 }
 ```
+The config file wins over the environment variable.
+
+## Setting environment variables with a systemd override
+The installed `mandeye_controller.service` is replaced on every package reinstall, so set `MANDEYE_LIDAR_SDK` (and other
+variables such as `MANDEYE_PCAP_ZSTD` or `MANDEYE_HESAI_LIDAR_IP`) in a drop-in override, which survives reinstalls:
+```bash
+sudo systemctl edit mandeye_controller
+```
+and put in the editor:
+```ini
+[Service]
+Environment=MANDEYE_LIDAR_SDK=HESAI_PCAP
+#Environment=MANDEYE_PCAP_ZSTD=0
+```
+This writes `/etc/systemd/system/mandeye_controller.service.d/override.conf` (any `*.conf` file in that directory works
+too, e.g. `hesai.conf`). If you create the file by hand, run `sudo systemctl daemon-reload` afterwards. Then apply it and
+check it:
+```bash
+sudo systemctl restart mandeye_controller
+systemctl show mandeye_controller -p Environment
+journalctl -u mandeye_controller | grep "Lidar SDK to use"
+```
+To go back to the defaults, delete the override file (`sudo systemctl revert mandeye_controller` removes all of them),
+then restart the service.
 
 # Installation and usage of the package
 To install the package, you need to copy it to the target device and install it with `dpkg`:
