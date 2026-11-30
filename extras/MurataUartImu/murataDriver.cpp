@@ -90,7 +90,12 @@ std::string directoryName = "MURATA_IMU";
 int fileLengthMs = 20000;
 std::string uartPort = "/dev/ttyAMA2";
 int uartBaud = 921600;
-bool sendPtime = true; // send the $PTIME second label after each PPS (see sendPtime())
+// How long after start to send the $PTIME second label after each PPS (see sendPtime()):
+// it seeds the firmware clock from this machine's (RTC/NTP) time. The firmware (imu-core gps_time.c)
+// accepts a PPS edge only with a label < 1 s old, so once this stops it ignores PPS and freewheels
+// on the calibrated oscillator (gps_status 0x01: time valid, holding over).
+// 0 = never, negative = for as long as the driver runs.
+int sendPtimeSeconds = 180;
 mandeye::extras::StatusReporter* status = nullptr; // health reports to the controller, owned by main()
 } // namespace global
 
@@ -278,8 +283,15 @@ int murataThread()
 			global::status->reportFailure("Failed to open " + global::uartPort);
 		return -1;
 	}
-	std::cout << "Opened " << global::uartPort << " @ " << global::uartBaud << (global::sendPtime ? ", sending $PTIME" : "") << std::endl;
+	std::cout << "Opened " << global::uartPort << " @ " << global::uartBaud;
+	if(global::sendPtimeSeconds < 0)
+		std::cout << ", sending $PTIME";
+	else if(global::sendPtimeSeconds > 0)
+		std::cout << ", sending $PTIME for the first " << global::sendPtimeSeconds << " s";
+	std::cout << std::endl;
 	int64_t lastPtime = -1;
+	const auto ptimeStart = std::chrono::steady_clock::now();
+	bool sendingPtime = global::sendPtimeSeconds != 0;
 
 	std::deque<ImuRow> buffer;
 	auto fileStartTime = std::chrono::steady_clock::now();
@@ -293,8 +305,16 @@ int murataThread()
 
 	for(;;)
 	{
-		if(global::sendPtime)
-			sendPtime(serial, lastPtime);
+		if(sendingPtime)
+		{
+			if(global::sendPtimeSeconds > 0 && std::chrono::steady_clock::now() - ptimeStart >= std::chrono::seconds(global::sendPtimeSeconds))
+			{
+				sendingPtime = false;
+				std::cout << "Stopped sending $PTIME after " << global::sendPtimeSeconds << " s" << std::endl;
+			}
+			else
+				sendPtime(serial, lastPtime);
+		}
 
 		// ── Sync on 0xAA ──────────────────────────────────────────────────────
 		try
@@ -462,7 +482,9 @@ int main(int argc, char** argv)
 	global::directoryName = getEnvString("EXTRA_MURATA_DIRECTORY_NAME", "MURATA_IMU");
 	global::uartPort = getEnvString("EXTRA_MURATA_UART_PORT", "/dev/ttyAMA2");
 	global::uartBaud = std::stoi(getEnvString("EXTRA_MURATA_UART_BAUD", "921600"));
-	global::sendPtime = getEnvString("EXTRA_MURATA_SEND_PTIME", "1") != "0";
+	global::sendPtimeSeconds = std::stoi(getEnvString("EXTRA_MURATA_SEND_PTIME_S", std::to_string(global::sendPtimeSeconds)));
+	if(getEnvString("EXTRA_MURATA_SEND_PTIME", "1") == "0")
+		global::sendPtimeSeconds = 0;
 
 	std::cout << "Config: " << configPath << std::endl;
 	auto configJson = getConfig(configPath);
@@ -475,15 +497,18 @@ int main(int argc, char** argv)
 			global::uartPort = configJson["uart_port"].get<std::string>();
 		if(configJson.contains("uart_baud"))
 			global::uartBaud = configJson["uart_baud"].get<int>();
-		if(configJson.contains("send_ptime"))
-			global::sendPtime = configJson["send_ptime"].get<bool>();
+		// legacy "send_ptime": false still turns it off; true keeps the default window
+		if(configJson.contains("send_ptime") && configJson["send_ptime"].is_boolean() && !configJson["send_ptime"].get<bool>())
+			global::sendPtimeSeconds = 0;
+		if(configJson.contains("send_ptime_s"))
+			global::sendPtimeSeconds = configJson["send_ptime_s"].get<int>();
 	}
 	else
 	{
 		configJson["file_length_ms"] = global::fileLengthMs;
 		configJson["uart_port"] = global::uartPort;
 		configJson["uart_baud"] = global::uartBaud;
-		configJson["send_ptime"] = global::sendPtime;
+		configJson["send_ptime_s"] = global::sendPtimeSeconds;
 		std::ofstream f(configPath);
 		f << configJson.dump(4);
 		std::cout << "Created default config at " << configPath << std::endl;

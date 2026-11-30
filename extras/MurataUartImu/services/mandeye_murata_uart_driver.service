@@ -15,7 +15,10 @@ Restart=always
 # EXTRA_MURATA_UART_PORT  - IMU UART                  (default: /dev/ttyAMA2)
 # EXTRA_MURATA_UART_BAUD  - 921600 or 460800          (default: 921600;
 #                           the STM32F103 AwesomeImu firmware uses 460800)
-# EXTRA_MURATA_SEND_PTIME - send the $PTIME second label for PPS sync (default: 1)
+# EXTRA_MURATA_SEND_PTIME_S - send the $PTIME second label for PPS sync during the
+#                           first N seconds after start; 0 = never, -1 = always
+#                           (default: 180; JSON key "send_ptime_s")
+# EXTRA_MURATA_SEND_PTIME - 0 disables $PTIME entirely (legacy, default: 1)
 #
 # Example override (/etc/systemd/system/mandeye_murata_uart_driver.service.d/override.conf):
 #   [Service]
@@ -24,4 +27,3 @@ Restart=always
 
 [Install]
 WantedBy=multi-user.target
-
