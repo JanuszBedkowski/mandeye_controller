@@ -184,11 +184,11 @@ void oneSecondThread()
 		}
 		else
 		{
-			std::cout << "PPS pulse generated with jitter: " << jitterUs << "us" << std::endl;
 			for(auto& syncOut : syncOutsLines)
 			{
 				gpiod_line_set_value(syncOut, 1);
 			}
+			std::cout << "PPS pulse generated with jitter: " << jitterUs << "us" << std::endl;
 
 			jitter.update(jitterUs);
 			jitter.report(jitterUs);
