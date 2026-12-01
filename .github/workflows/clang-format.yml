@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install clang-format
+      - name: Install clang-format-18
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-format
-          clang-format --version
+          sudo apt-get install -y clang-format-18
+          clang-format-18 --version
 
       - name: Check formatting
         run: |
