@@ -301,7 +301,7 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 			point.laser_id = laser_id;
 			point.timestamp =
 				toUint64.data + static_cast<uint64_t>(i) * (double(data->time_interval * 100) / data->dot_num); //unit for interval is 0.1 us = 100 ns
-			if(point.timestamp > 0)
+			if(point.timestamp > 0 && (point.x != 0 || point.y != 0 || point.z != 0))
 			{
 				buffer->push_back(point);
 			}
