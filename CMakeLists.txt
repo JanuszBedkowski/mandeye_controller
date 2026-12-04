@@ -208,6 +208,37 @@ add_subdirectory(extras/FakePPS)
 add_subdirectory(extras/SlavePPS)
 add_subdirectory(extras/oled_status)
 
+option(MANDEYE_STRICT_BUILD "Enable CI compiler warnings and Clang static analysis" OFF)
+if(MANDEYE_STRICT_BUILD)
+    set(mandeye_warnings -Wall -Wextra -Werror=array-bounds -Werror=return-type -Werror=format -Werror=format=2)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        list(APPEND mandeye_warnings -Werror=address)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        list(APPEND mandeye_warnings -Werror=pointer-bool-conversion)
+        find_program(MANDEYE_CLANG_TIDY clang-tidy)
+        if(NOT MANDEYE_CLANG_TIDY)
+            message(FATAL_ERROR "MANDEYE_STRICT_BUILD with Clang requires clang-tidy")
+        endif()
+        if(TARGET livox_lidar_sdk_static)
+            # Keep diagnostics from the vendored SDK visible without its blanket -Werror.
+            target_compile_options(livox_lidar_sdk_static PRIVATE -Wno-error)
+            target_compile_options(livox_lidar_sdk_shared PRIVATE -Wno-error)
+        endif()
+    endif()
+
+    foreach(target IN ITEMS control_program led_demo button_demo
+            livox2_lib ouster_lib ouster_client_example sick_lib sick_client_example hesai_lib
+            mandeye_extra_utils mandeye_libcamera mandeye_extra_gnss mandeye_murata_uart_driver
+            mandeye_fake_pps slave_pps oled_status)
+        if(TARGET ${target})
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${mandeye_warnings}>")
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${MANDEYE_CLANG_TIDY}")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 install(FILES packing/helpers.sh DESTINATION /opt/mandeye/)
 install(FILES packing/services/mandeye_controller.service  DESTINATION /usr/lib/systemd/system)
 

@@ -7,12 +7,25 @@ on:
 
 jobs:
   sanity-build:
-    name: Sanity Build
+    name: Sanity Build (${{ matrix.compiler.name }}, ${{ matrix.profile.name }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
     container:
       image: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - { name: gcc, cc: gcc, cxx: g++ }
+          - { name: clang, cc: clang, cxx: clang++ }
+        profile:
+          - { name: rpi5, header: mandeye-standard-rpi5.h, libcamera: 'OFF' }
+          - { name: cm5, header: mandeye-direct-cm5.h, libcamera: 'OFF' }
+    env:
+      CC: ${{ matrix.compiler.cc }}
+      CXX: ${{ matrix.compiler.cxx }}
+      BUILD_DIR: build-${{ matrix.compiler.name }}-${{ matrix.profile.name }}
 
     steps:
       - name: Install dependencies
@@ -21,22 +34,26 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             build-essential cmake git pkg-config ca-certificates \
             libserial-dev libgpiod-dev libzmq3-dev libboost-all-dev \
-            libpistache-dev rapidjson-dev nlohmann-json3-dev libzmq3-dev cppzmq-dev \
-            libcamera-dev libopencv-dev pps-tools
+            libpistache-dev rapidjson-dev nlohmann-json3-dev cppzmq-dev pps-tools
           update-ca-certificates
+
+      - name: Install Clang and clang-tidy
+        if: matrix.compiler.name == 'clang'
+        run: apt-get install -y -qq --no-install-recommends clang clang-tidy
 
       - uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Build - mandeye-standard-rpi5.h
+      - name: Configure
+        env:
+          HARDWARE_HEADER: ${{ matrix.profile.header }}
+          USE_LIBCAMERA: ${{ matrix.profile.libcamera }}
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DMANDEYE_HARDWARE_HEADER=mandeye-standard-rpi5.h -DMANDEYE_USE_LIBCAMERA=FALSE
-          cmake --build build -j$(nproc)
+          cmake -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release \
+            -DMANDEYE_HARDWARE_HEADER="$HARDWARE_HEADER" \
+            -DMANDEYE_USE_LIBCAMERA="$USE_LIBCAMERA" \
+            -DMANDEYE_STRICT_BUILD=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
-      - name: Build - mandeye-direct-cm5.h
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DMANDEYE_HARDWARE_HEADER=mandeye-direct-cm5.h
-          cmake --build build -j$(nproc)
+      - name: Build
+        run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"

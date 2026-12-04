@@ -1,0 +1,3 @@
+Checks: '-*,clang-analyzer-core.DivideZero,clang-analyzer-core.NullDereference,clang-analyzer-cplusplus.NewDelete,clang-analyzer-cplusplus.NewDeleteLeaks,clang-analyzer-unix.Malloc,bugprone-integer-division,bugprone-use-after-move'
+WarningsAsErrors: 'clang-analyzer-core.DivideZero,clang-analyzer-core.NullDereference,clang-analyzer-cplusplus.NewDelete,clang-analyzer-cplusplus.NewDeleteLeaks,clang-analyzer-unix.Malloc,bugprone-integer-division,bugprone-use-after-move'
+HeaderFilterRegex: '(^|/)(code/|extras/(rtkNmea|utils)/|extras/libcamera/LibCameraWrapper\.h$)'

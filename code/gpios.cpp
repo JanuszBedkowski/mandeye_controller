@@ -126,12 +126,12 @@ GpioClient::GpioClient(bool sim)
 	for(auto& [buttonID, ButtonName] : ButtonToName)
 	{
 		{
-			addButtonCallback(buttonID, "DBG" + ButtonName, [this, ButtonName]() {
+			addButtonCallback(buttonID, "DBG" + ButtonName, [this, name = ButtonName]() {
 				auto buzzerGPIO = m_ledGpio[LED::BUZZER];
 				setLed(buzzerGPIO, true);
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 				setLed(buzzerGPIO, false);
-				std::cout << "Button :  " << ButtonName << std::endl;
+				std::cout << "Button :  " << name << std::endl;
 			});
 		}
 	};

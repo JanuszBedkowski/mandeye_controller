@@ -157,13 +157,13 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 			coordinates[2] = p.z;
 			if(laszip_set_coordinates(laszip_writer, coordinates))
 			{
-				fprintf(stderr, "DLL ERROR: setting coordinates for point %I64d\n", p_count);
+				fprintf(stderr, "DLL ERROR: setting coordinates for point %lld\n", static_cast<long long>(p_count));
 				return nullopt;
 			}
 
 			if(laszip_write_point(laszip_writer))
 			{
-				fprintf(stderr, "DLL ERROR: writing point %I64d\n", p_count);
+				fprintf(stderr, "DLL ERROR: writing point %lld\n", static_cast<long long>(p_count));
 				return nullopt;
 			}
 		}
@@ -175,7 +175,7 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 		return nullopt;
 	}
 
-	fprintf(stderr, "successfully written %I64d points\n", p_count);
+	fprintf(stderr, "successfully written %lld points\n", static_cast<long long>(p_count));
 	stats.m_pointsCount = p_count;
 	// close the writer
 

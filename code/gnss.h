@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -60,6 +61,6 @@ private:
 	std::string RawEntryToLine(const std::string& line, double laserTimestamp);
 	//! Callbacks to call when new data is received
 	std::function<void(const minmea_sentence_gga& gga)> m_dataCallback;
-	std::atomic<unsigned uint32_t> m_messageCount{0};
+	std::atomic<std::uint32_t> m_messageCount{0};
 };
 } // namespace mandeye
