@@ -48,6 +48,10 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 			min_y = std::min(min_y, y);
 			min_z = std::min(min_z, z);
 		}
+		if(buffer->empty())
+		{
+			min_x = min_y = min_z = max_x = max_y = max_z = 0.0;
+		}
 	}
 
 	std::cout << "processing: " << filename << "points " << buffer->size() << std::endl;
