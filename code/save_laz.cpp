@@ -23,7 +23,19 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	stats.m_filename = filename;
 	stats.m_pointsCount = buffer->size();
 	constexpr float scale = 0.0001f; // one tenth of milimeter
-	// find max
+
+	// heuristically determine the decimation step
+	int step = 1;
+	if(buffer->size() > 4000000)
+	{
+		step = ceil((double)buffer->size() / 2000000.0);
+	}
+	if(step < 1)
+	{
+		step = 1;
+	}
+
+	// find max of the points written below (every step-th point), not of the whole buffer
 	double max_x{std::numeric_limits<double>::lowest()};
 	double max_y{std::numeric_limits<double>::lowest()};
 	double max_z{std::numeric_limits<double>::lowest()};
@@ -34,8 +46,9 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 
 	{
 		ZoneScopedN("find_bounds");
-		for(auto& p : *buffer)
+		for(size_t i = 0; i < buffer->size(); i += step)
 		{
+			const auto& p = buffer->at(i);
 			double x = p.x;
 			double y = p.y;
 			double z = p.z;
@@ -75,17 +88,6 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 
 	// populate the header
 
-	// heuristically determine the decimation step
-	int step = 1;
-	if(buffer->size() > 4000000)
-	{
-		step = ceil((double)buffer->size() / 2000000.0);
-	}
-	if(step < 1)
-	{
-		step = 1;
-	}
-
 	int num_points = 0;
 	for(int i = 0; i < buffer->size(); i += step)
 	{
@@ -109,12 +111,19 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	header->y_scale_factor = scale;
 	header->z_scale_factor = scale;
 
-	header->max_x = max_x;
-	header->min_x = min_x;
-	header->max_y = max_y;
-	header->min_y = min_y;
-	header->max_z = max_z;
-	header->min_z = min_z;
+	// LAS 1.2: the actual extents of the stored records, scale * X + offset, with X rounded as
+	// laszip_set_coordinates() rounds it (I32_QUANTIZE); rounding is monotonic, so rounding the
+	// extremes gives the extreme records. LASzip's inventory and laspy compute the same values.
+	const auto stored = [](double value, double scaleFactor, double offset) {
+		const double n = (value - offset) / scaleFactor;
+		return scaleFactor * static_cast<laszip_I32>(n >= 0 ? n + 0.5 : n - 0.5) + offset;
+	};
+	header->max_x = stored(max_x, header->x_scale_factor, header->x_offset);
+	header->min_x = stored(min_x, header->x_scale_factor, header->x_offset);
+	header->max_y = stored(max_y, header->y_scale_factor, header->y_offset);
+	header->min_y = stored(min_y, header->y_scale_factor, header->y_offset);
+	header->max_z = stored(max_z, header->z_scale_factor, header->z_offset);
+	header->min_z = stored(min_z, header->z_scale_factor, header->z_offset);
 
 	// optional: use the bounding box and the scale factor to create a "good" offset
 	// open the writer
