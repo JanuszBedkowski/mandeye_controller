@@ -35,9 +35,11 @@ std::string ReplaceAll(std::string str, const std::string& from, const std::stri
 nlohmann::json LivoxClient::produceStatus()
 {
 	nlohmann::json data;
-	data["init_success"] = init_succes;
+	data["init_success"] = init_succes.load();
 	data["is_synced"] = isSynced();
 	data["data_flowing"] = isDataFlowing();
+	// isSynced() takes m_lidarInfoMutex itself, so it is called before this lock
+	std::lock_guard<std::mutex> lckInfo(m_lidarInfoMutex);
 	if(!m_LivoxLidarInfo.empty())
 	{
 		data["LivoxLidarInfo"]["dev_type"] = m_LivoxLidarInfo.begin()->second.dev_type;
@@ -61,6 +63,7 @@ nlohmann::json LivoxClient::produceStatus()
 		data["LivoxLidarInfo"]["lidar_ip"] = "null";
 		data["LivoxLidarInfo"]["sn"] = "null";
 	}
+	std::unique_lock<std::mutex> lckCounters(m_packetCountersMutex);
 	if(!m_recivedImuMsgs.empty())
 	{
 		data["counters"]["imu"] = m_recivedImuMsgs.begin()->second;
@@ -89,9 +92,17 @@ nlohmann::json LivoxClient::produceStatus()
 	{
 		data["counters"]["lidar"] = 0;
 	}
+	auto array = nlohmann::json::array();
+	for(auto& timestamp : m_handleToLastTimestamp)
+	{
+		array.push_back(timestamp.second);
+	}
+	data["multi"]["timestamps"] = array;
+	lckCounters.unlock();
 
 	std::lock_guard<std::mutex> lcK1(m_bufferLidarMutex);
 	std::lock_guard<std::mutex> lcK2(m_bufferImuMutex);
+	std::unique_lock<std::mutex> lckTime(m_timestampMutex);
 	data["LivoxLidarInfo"]["timestamp"] = m_timestamp;
 	data["LivoxLidarInfo"]["timestamp_s"] = double(m_timestamp) / 1e9;
 	data["LivoxLidarInfo"]["m_sessionStart"] = m_sessionStart.value_or(-1.f);
@@ -99,6 +110,7 @@ nlohmann::json LivoxClient::produceStatus()
 	data["LivoxLidarInfo"]["m_elapsed"] = m_elapsed;
 	data["LivoxLidarInfo"]["m_elapsed_s"] = double(m_elapsed) / 1e9;
 	data["LivoxLidarInfo"]["m_time_diff"] = m_time_diff;
+	lckTime.unlock();
 	auto arrayworkMode = nlohmann::json::array();
 	for(auto& mode : m_LivoxLidarWorkMode)
 	{
@@ -123,13 +135,6 @@ nlohmann::json LivoxClient::produceStatus()
 		arrayTimeSync.push_back(mode);
 	}
 	data["multi"]["timesyncmode"] = arrayTimeSync;
-
-	auto array = nlohmann::json::array();
-	for(auto& timestamp : m_handleToLastTimestamp)
-	{
-		array.push_back(timestamp.second);
-	}
-	data["multi"]["timestamps"] = array;
 
 	auto arraysn = nlohmann::json::array();
 	for(auto& sn : m_serialNumbers)
@@ -278,7 +283,10 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 
 	this_ptr->m_lastPointPacketSteadyNs.store(
 		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-	this_ptr->m_recivedPointMessages[handle]++;
+	{
+		std::lock_guard<std::mutex> lckCounters(this_ptr->m_packetCountersMutex);
+		this_ptr->m_recivedPointMessages[handle]++;
+	}
 	//  printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
 	//         handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
 
@@ -291,6 +299,7 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 		{
 			const auto& timestamp = toUint64.data;
 			saveTimeStamp(this_ptr, timestamp);
+			std::lock_guard<std::mutex> lckCounters(this_ptr->m_packetCountersMutex);
 			this_ptr->m_handleToLastTimestamp[handle] = toUint64.data;
 		}
 
@@ -375,7 +384,10 @@ void LivoxClient::ImuDataCallback(uint32_t handle, const uint8_t dev_type, Livox
 
 	if(data->data_type == kLivoxLidarImuData)
 	{
-		this_ptr->m_recivedImuMsgs[handle]++;
+		{
+			std::lock_guard<std::mutex> lckCounters(this_ptr->m_packetCountersMutex);
+			this_ptr->m_recivedImuMsgs[handle]++;
+		}
 		LivoxLidarImuRawPoint* p_imu_data = (LivoxLidarImuRawPoint*)data->data;
 		std::lock_guard<std::mutex> lcK(this_ptr->m_bufferImuMutex);
 		ToUint64 toUint64;
@@ -534,9 +546,12 @@ void LivoxClient::LidarInfoChangeCallback(const uint32_t handle, const LivoxLida
 	{
 		std::lock_guard<std::mutex> lcK(this_ptr->m_lidarInfoMutex);
 		this_ptr->m_LivoxLidarInfo[handle] = *info;
-		this_ptr->m_recivedImuMsgs[handle] = 0;
-		this_ptr->m_recivedPointMessages[handle] = 0;
-		this_ptr->m_handleToLastTimestamp[handle] = 0;
+		{
+			std::lock_guard<std::mutex> lckCounters(this_ptr->m_packetCountersMutex);
+			this_ptr->m_recivedImuMsgs[handle] = 0;
+			this_ptr->m_recivedPointMessages[handle] = 0;
+			this_ptr->m_handleToLastTimestamp[handle] = 0;
+		}
 		const std::string sn(info->sn);
 		this_ptr->m_handleToSerialNumber[handle] = sn;
 		this_ptr->m_serialNumbers.insert(sn);
