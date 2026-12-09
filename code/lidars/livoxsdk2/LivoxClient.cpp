@@ -138,6 +138,12 @@ nlohmann::json LivoxClient::produceStatus()
 	}
 	data["multi"]["sn"] = arraysn;
 
+	const auto addedLate = m_lidarIds.addedLate();
+	if(!addedLate.empty())
+	{
+		data["multi"]["added_late"] = addedLate;
+	}
+
 	if(m_bufferLivoxPtr)
 	{
 		data["buffers"]["point"]["counter"] = m_bufferLivoxPtr->size();
@@ -161,6 +167,9 @@ void LivoxClient::startLog()
 {
 	std::lock_guard<std::mutex> lcK1(m_bufferLidarMutex);
 	std::lock_guard<std::mutex> lcK2(m_bufferImuMutex);
+	// All recordings of one program run (continuous scanning cycles in one directory, stop scans) share one chunk
+	// numbering, so the lidar ids must not change from the first start on
+	m_lidarIds.startRecording();
 	m_bufferLivoxPtr = std::make_shared<LidarPointsBuffer>();
 	m_bufferIMUPtr = std::make_shared<LidarIMUBuffer>();
 }
@@ -177,6 +186,8 @@ std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> LivoxClient::retrieveData()
 {
 	std::lock_guard<std::mutex> lck1(m_bufferLidarMutex);
 	std::lock_guard<std::mutex> lck2(m_bufferImuMutex);
+	// the new buffers collect data, so the ids are fixed here too (no effect after the first startLog())
+	m_lidarIds.startRecording();
 	LidarPointsBufferPtr returnPointerLidar{std::make_shared<LidarPointsBuffer>()};
 	LidarIMUBufferPtr returnPointerImu{std::make_shared<LidarIMUBuffer>()};
 	std::swap(m_bufferIMUPtr, returnPointerImu);
@@ -268,7 +279,6 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 	this_ptr->m_lastPointPacketSteadyNs.store(
 		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 	this_ptr->m_recivedPointMessages[handle]++;
-	const auto laser_id = this_ptr->handleToLidarId(handle);
 	//  printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
 	//         handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
 
@@ -288,6 +298,8 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 		{
 			return;
 		}
+		// under the buffer lock, so the id comes from the numbering fixed by startLog()
+		const auto laser_id = this_ptr->handleToLidarId(handle);
 		auto& buffer = this_ptr->m_bufferLivoxPtr;
 		// buffer->resize(buffer->size() + data->dot_num);
 		for(uint32_t i = 0; i < data->dot_num; i++)
@@ -363,7 +375,6 @@ void LivoxClient::ImuDataCallback(uint32_t handle, const uint8_t dev_type, Livox
 
 	if(data->data_type == kLivoxLidarImuData)
 	{
-		const auto laser_id = this_ptr->handleToLidarId(handle);
 		this_ptr->m_recivedImuMsgs[handle]++;
 		LivoxLidarImuRawPoint* p_imu_data = (LivoxLidarImuRawPoint*)data->data;
 		std::lock_guard<std::mutex> lcK(this_ptr->m_bufferImuMutex);
@@ -375,6 +386,8 @@ void LivoxClient::ImuDataCallback(uint32_t handle, const uint8_t dev_type, Livox
 		{
 			return;
 		}
+		// under the buffer lock, so the id comes from the numbering fixed by startLog()
+		const auto laser_id = this_ptr->handleToLidarId(handle);
 		auto& buffer = this_ptr->m_bufferIMUPtr;
 		// buffer->resize(buffer->size() + 1);
 		LidarIMU point;
@@ -528,6 +541,11 @@ void LivoxClient::LidarInfoChangeCallback(const uint32_t handle, const LivoxLida
 		this_ptr->m_handleToSerialNumber[handle] = sn;
 		this_ptr->m_serialNumbers.insert(sn);
 		std::cout << " **** Adding lidar " << sn << " handle " << handle << std::endl;
+		if(this_ptr->m_lidarIds.add(handle, sn))
+		{
+			std::cout << " **** Lidar " << sn << " was reported after the first recording start, it gets the next free id "
+					  << this_ptr->m_lidarIds.id(handle) << "; the ids of the other lidars do not change" << std::endl;
+		}
 	}
 }
 double LivoxClient::getTimestamp()
@@ -575,15 +593,7 @@ std::unordered_map<uint32_t, std::string> LivoxClient::getSerialNumberToLidarIdM
 
 uint16_t LivoxClient::handleToLidarId(uint32_t handle) const
 {
-	auto it = m_handleToSerialNumber.find(handle);
-	if(it != m_handleToSerialNumber.end())
-	{
-		const auto& sn = it->second;
-		auto it2 = m_serialNumbers.find(sn);
-		return std::distance(m_serialNumbers.begin(), it2);
-	}
-
-	return 255;
+	return m_lidarIds.id(handle);
 }
 
 } // namespace mandeye
