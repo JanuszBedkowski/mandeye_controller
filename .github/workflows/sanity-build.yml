@@ -57,3 +57,29 @@ jobs:
 
       - name: Build
         run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+
+  recording-sanitizers:
+    name: Recording tests (GCC, ASan, UBSan, LSan)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends build-essential cmake git ca-certificates nlohmann-json3-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Build recording tests
+        run: |
+          git -c safe.directory="$GITHUB_WORKSPACE" submodule update --init 3rd/LASzip 3rd/tracy
+          cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXE_LINKER_FLAGS=-no-pie
+          cmake --build build-tests --parallel "$(nproc)"
+
+      - name: Run recording tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build-tests --output-on-failure --no-tests=error

@@ -12,12 +12,13 @@ class ButterLidar : public BaseLidarClient
 {
 public:
 	ButterLidar() = default;
-	~ButterLidar() override = default;
+	~ButterLidar() override;
 
 	nlohmann::json produceStatus() override;
 
 	//! starts ButterLidar, interface is IP of listen interface (IP of network cards with ButterLidar connected
 	bool startListener(const std::string& interfaceIp) override;
+	void stopListener() override;
 
 	//! Start log to memory data from Lidar and IMU
 	void startLog() override;
@@ -53,6 +54,7 @@ private:
 	std::mutex m_bufferImuMutex;
 	LidarPointsBufferPtr m_bufferLidarPtr;
 	LidarIMUBufferPtr m_bufferIMUPtr;
+	std::mutex m_listenerMutex;
 	std::thread m_watchThread;
 	std::atomic_bool isDone{false}; // Flag to control the data thread
 	std::atomic_int m_recivedPointMessages{0}; // Counter for received point messages
