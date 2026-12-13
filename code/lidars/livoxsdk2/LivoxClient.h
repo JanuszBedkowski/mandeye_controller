@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lidars/BaseLidarClient.h"
+#include "lidars/LidarIdRegistry.h"
 #include "livox_lidar_def.h"
 #include "utils/TimeStampProvider.h"
 #include <atomic>
@@ -67,7 +68,14 @@ private:
 
 	static void saveTimeStamp(LivoxClient* client, uint64_t timestamp);
 	//! Multilovx support
+	//! Guards m_LivoxLidarInfo, m_LivoxLidarWorkMode, m_LivoxLidarTimeSync, m_handleToSerialNumber and m_serialNumbers.
+	//! These are written by the SDK command thread (lidar reported, query responses) and read by the status.
+	//! Lock order: m_lidarInfoMutex, then the buffer mutexes, then m_timestampMutex or m_packetCountersMutex.
 	mutable std::mutex m_lidarInfoMutex;
+	//! Guards the per-lidar packet counters and last timestamps. They are updated for every packet by the SDK data
+	//! thread, so this lock is separate from m_lidarInfoMutex (held by the watch thread during SDK calls).
+	//! Leaf lock: no other lock is taken while it is held.
+	std::mutex m_packetCountersMutex;
 	std::unordered_map<uint32_t, uint64_t> m_recivedImuMsgs;
 	std::unordered_map<uint32_t, uint64_t> m_recivedPointMessages;
 	std::unordered_map<uint32_t, LivoxLidarInfo> m_LivoxLidarInfo;
@@ -77,13 +85,17 @@ private:
 	std::unordered_map<uint32_t, uint64_t> m_handleToLastTimestamp;
 	std::unordered_map<uint32_t, std::string> m_handleToSerialNumber;
 	double m_time_diff;
-	//! This is a set of serial numbers that we have already seen, its used to find lidarId
+	//! This is a set of serial numbers that we have already seen, reported in the status
 	std::set<std::string> m_serialNumbers;
+	//! Lidar ids, fixed from the first startLog() until the program exits
+	LidarIdRegistry m_lidarIds;
 
-	bool init_succes{false};
+	//! written by startListener(), read by the status from another thread
+	std::atomic<bool> init_succes{false};
 
 	//! converts a handle to a lidar id. The logic is as follows:
-	//! id is zero for lidar with smallest Serial number
+	//! before the first startLog() id is zero for lidar with smallest Serial number;
+	//! from the first startLog() the ids do not change, a lidar reported later gets the next free id
 	//! @param handle the handle to convert
 	uint16_t handleToLidarId(uint32_t handle) const;
 
