@@ -298,6 +298,9 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 			point.z = 0.001 * p_point_data[i].z;
 			point.intensity = p_point_data[i].reflectivity;
 			point.tag = p_point_data[i].tag;
+			// Mid-360 sends one echo per pulse: return 1 of 1
+			point.return_number = 1;
+			point.number_of_returns = 1;
 			point.laser_id = laser_id;
 			point.timestamp =
 				toUint64.data + static_cast<uint64_t>(i) * (double(data->time_interval * 100) / data->dot_num); //unit for interval is 0.1 us = 100 ns
