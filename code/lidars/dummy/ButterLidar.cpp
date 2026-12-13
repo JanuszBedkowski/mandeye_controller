@@ -4,6 +4,11 @@
 namespace mandeye
 {
 
+ButterLidar::~ButterLidar()
+{
+	stopListener();
+}
+
 nlohmann::json ButterLidar::produceStatus()
 {
 	nlohmann::json data;
@@ -16,10 +21,25 @@ nlohmann::json ButterLidar::produceStatus()
 bool ButterLidar::startListener(const std::string& interfaceIp)
 {
 	std::cout << "ButterLidar: startListener called with interfaceIp: " << interfaceIp << std::endl;
-	std::lock_guard<std::mutex> lock(m_bufferImuMutex);
-	// Simulate starting the listener
+	std::lock_guard<std::mutex> lock(m_listenerMutex);
+	if(m_watchThread.joinable())
+		return false;
+
+	isDone = false;
 	m_watchThread = std::thread(&ButterLidar::DataThreadFunction, this);
-	return true; // Simulate success
+	std::cout << "ButterLidar: DataThreadFunction started" << std::endl;
+	return true;
+}
+
+void ButterLidar::stopListener()
+{
+	std::lock_guard<std::mutex> lock(m_listenerMutex);
+	isDone = true;
+	if(m_watchThread.joinable())
+	{
+		m_watchThread.join();
+		std::cout << "ButterLidar: DataThreadFunction ended" << std::endl;
+	}
 }
 
 void ButterLidar::startLog()
@@ -36,7 +56,6 @@ void ButterLidar::startLog()
 void ButterLidar::stopLog()
 {
 	std::lock_guard<std::mutex> lock(m_bufferImuMutex);
-	// Stop the data thread
 	m_bufferLidarPtr.reset();
 	m_bufferIMUPtr.reset();
 	std::cout << "ButterLidar: stopLog called" << std::endl;
@@ -58,7 +77,6 @@ std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> ButterLidar::retrieveData()
 
 void ButterLidar::DataThreadFunction()
 {
-	std::cout << "ButterLidar: DataThreadFunction started" << std::endl;
 	while(!isDone)
 	{
 		// Simulate data processing
@@ -90,6 +108,5 @@ void ButterLidar::DataThreadFunction()
 		}
 		m_recivedPointMessages.fetch_add(1); // Increment the counter for received point messages
 	}
-	std::cout << "ButterLidar: DataThreadFunction ended" << std::endl;
 }
 } // namespace mandeye

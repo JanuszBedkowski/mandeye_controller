@@ -1,6 +1,7 @@
 #include "save_laz.h"
 #include <iostream>
 #include <laszip/laszip_api.h>
+#include <memory>
 #include <tracy/Tracy.hpp>
 
 nlohmann::json mandeye::LazStats::produceStatus() const
@@ -62,6 +63,7 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 		fprintf(stderr, "DLL ERROR: creating laszip writer\n");
 		return nullopt;
 	}
+	std::unique_ptr<void, decltype(&laszip_destroy)> writerHandle(laszip_writer, laszip_destroy);
 
 	// get a pointer to the header of the writer so we can populate it
 
@@ -125,6 +127,7 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 		fprintf(stderr, "DLL ERROR: opening laszip writer for '%s'\n", filename.c_str());
 		return nullopt;
 	}
+	std::unique_ptr<void, decltype(&laszip_close_writer)> openWriter(laszip_writer, laszip_close_writer);
 
 	fprintf(stderr, "writing file '%s' %scompressed\n", filename.c_str(), (compress ? "" : "un"));
 
@@ -179,7 +182,7 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	stats.m_pointsCount = p_count;
 	// close the writer
 
-	if(laszip_close_writer(laszip_writer))
+	if(laszip_close_writer(openWriter.release()))
 	{
 		fprintf(stderr, "DLL ERROR: closing laszip writer\n");
 		return nullopt;
@@ -187,7 +190,7 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 
 	// destroy the writer
 
-	if(laszip_destroy(laszip_writer))
+	if(laszip_destroy(writerHandle.release()))
 	{
 		fprintf(stderr, "DLL ERROR: destroying laszip writer\n");
 		return nullopt;
