@@ -511,6 +511,9 @@ void OusterClientImpl::processScan(const ouster::LidarScan& scan)
 		point.laser_id = static_cast<uint16_t>(sourceIndex);
 		point.line_id = static_cast<uint8_t>(static_cast<size_t>(i) / scan.w); // Row index
 		point.tag = 0;
+		// dataThreadFunction() sets the legacy UDP profile, one return per pixel: return 1 of 1
+		point.return_number = 1;
+		point.number_of_returns = 1;
 		point.intensity = 0;
 		if(reflectivityField)
 		{

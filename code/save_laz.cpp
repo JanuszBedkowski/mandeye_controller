@@ -87,9 +87,16 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	}
 
 	int num_points = 0;
+	// points by return in the header count the records written (after decimation); return number 0 (not known) is not counted
+	laszip_U32 points_by_return[5] = {0, 0, 0, 0, 0};
 	for(int i = 0; i < buffer->size(); i += step)
 	{
 		num_points++;
+		const uint8_t r = buffer->at(i).return_number;
+		if(r >= 1 && r <= 5)
+		{
+			points_by_return[r - 1]++;
+		}
 	}
 	stats.m_decimationStep = step;
 
@@ -102,8 +109,10 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	header->point_data_format = 1;
 	header->point_data_record_length = 0;
 	header->number_of_point_records = num_points; //buffer->size();
-	header->number_of_points_by_return[0] = num_points; //buffer->size();
-	header->number_of_points_by_return[1] = 0;
+	for(int r = 0; r < 5; r++)
+	{
+		header->number_of_points_by_return[r] = points_by_return[r];
+	}
 	header->point_data_record_length = 28;
 	header->x_scale_factor = scale;
 	header->y_scale_factor = scale;
@@ -151,6 +160,9 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 			point->gps_time = p.timestamp * 1e-9;
 			point->classification = p.tag;
 			point->user_data = p.laser_id;
+			// as reported by the lidar client; 0 of 0 when the lidar data does not tell
+			point->return_number = p.return_number;
+			point->number_of_returns = p.number_of_returns;
 			p_count++;
 			coordinates[0] = p.x;
 			coordinates[1] = p.y;

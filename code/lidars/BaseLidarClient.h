@@ -13,6 +13,10 @@ struct LidarPoint
 	float z{0}; //! Z coordinate in meters
 	float intensity{0}; //! Intensity of the point, usually 0-255
 	uint8_t tag{0}; //! Lidar-specific point tag (e.g. Livox tag), saved as LAZ classification
+	//! LAS return number (1 = nearest echo of the pulse) and number of returns of the pulse, as reported by the lidar.
+	//! 0 = not known: a client sets them only when the lidar data says how many echoes the pulse had.
+	uint8_t return_number{0};
+	uint8_t number_of_returns{0};
 	uint64_t timestamp{0}; //! Timestamp in nanoseconds, 0 if not set
 	uint8_t line_id{0}; //! Line ID, used to identify the laser that produced this point
 	uint16_t laser_id{0}; //! Laser ID, used to identify the laser that produced this point
