@@ -1,6 +1,7 @@
 #include "../utils/ExtrasUtils.h"
 #include "gnss.h"
 #include <fstream>
+#include <iterator>
 #include <nlohmann/json.hpp>
 #include <pistache/endpoint.h>
 
@@ -35,6 +36,7 @@ std::string uartPort = "/dev/ublox";
 int fileLengthMs = 20000; // 20 seconds
 int uartBaudRate = 115200;
 std::string directoryName = "EXTRA_GNSS";
+mandeye::extras::StatusReporter* status = nullptr; // health reports to the controller, owned by main()
 } // namespace global
 
 namespace state
@@ -63,6 +65,64 @@ void clientThread()
 		}
 	});
 }
+//! Once per second reports the receiver's health to the controller (extras.services.extra_gnss in /json/status).
+//! Healthy = valid NMEA lines are arriving and the last GGA has a fix. The service is optional by default,
+//! so a failure is shown but does not stop the per-chunk beep.
+void statusThread()
+{
+	static const char* fixNames[] = {"no fix", "GPS", "DGPS", "PPS", "RTK fixed", "RTK float", "dead reckoning", "manual", "simulation"};
+	uint64_t lastMessages = 0;
+	uint64_t lastRtcm = 0;
+	while(true)
+	{
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		const auto gnss = global::gnssClient.produceStatus();
+		const uint64_t messages = gnss["message_count"].get<uint64_t>();
+		const uint64_t rtcm = gnss["ntrip_client"]["number_of_rtcm3_messages"].get<uint64_t>();
+		const uint64_t nmeaPerS = messages - lastMessages;
+		const uint64_t rtcmPerS = rtcm - lastRtcm;
+		lastMessages = messages;
+		lastRtcm = rtcm;
+
+		const int fix = gnss["gga"]["fix_quality"].get<int>();
+		const bool ntrip = !global::ntripHost.empty() && !global::ntripMountPoint.empty();
+
+		nlohmann::json data;
+		data["nmea_per_s"] = nmeaPerS;
+		data["fix_quality"] = fix;
+		data["satellites_tracked"] = gnss["gga"]["satellites_tracked"];
+		data["hdop"] = gnss["gga"]["hdop"];
+		data["latitude"] = gnss["gga"]["latitude"];
+		data["longitude"] = gnss["gga"]["longitude"];
+		data["altitude"] = gnss["gga"]["altitude"];
+		data["dgps_age"] = gnss["gga"]["dgps_age"];
+		data["ntrip_configured"] = ntrip;
+		data["rtcm_chunks_per_s"] = rtcmPerS;
+		{
+			std::lock_guard<std::mutex> lck(state::stateMutex);
+			data["mode"] = state::modeName;
+		}
+
+		std::string msg;
+		bool ok = false;
+		if(nmeaPerS == 0)
+		{
+			msg = "no NMEA from " + global::uartPort;
+		}
+		else
+		{
+			const std::string fixName = (fix >= 0 && fix < int(std::size(fixNames))) ? fixNames[fix] : "fix " + std::to_string(fix);
+			msg = fixName + ", " + gnss["gga"]["satellites_tracked"].dump() + " sats, " + std::to_string(nmeaPerS) + " NMEA/s";
+			if(ntrip)
+			{
+				msg += ", RTCM " + std::to_string(rtcmPerS) + "/s";
+			}
+			ok = fix > 0;
+		}
+		global::status->report(ok, msg, data);
+	}
+}
+
 using namespace Pistache;
 struct HelloHandler : public Http::Handler
 {
@@ -193,6 +253,10 @@ int main(int argc, char** argv)
 	global::directoryName = mandeye::extras::getEnvString("EXTRA_GNSS_DIRECTORY_NAME", "EXTRA_GNSS");
 	global::uartPort = mandeye::extras::getEnvString("EXTRA_GNSS_UART_PORT", "/dev/ublox");
 	global::uartBaudRate = std::stoi(mandeye::extras::getEnvString("EXTRA_GNSS_UART_BAUD_RATE", "115200"));
+	// optional by default: a GNSS failure is reported but does not stop the per-chunk beep
+	const bool required = mandeye::extras::getEnvString("EXTRA_GNSS_REQUIRED", "0") == "1";
+	mandeye::extras::StatusReporter status("extra_gnss", std::chrono::seconds(1), std::chrono::seconds(5), !required);
+	global::status = &status;
 	nlohmann::json configJson;
 
 	bool configOk = false;
@@ -246,14 +310,21 @@ int main(int argc, char** argv)
 	if(baudrate == std::nullopt)
 	{
 		std::cerr << "Invalid baudrate: " << global::uartBaudRate << std::endl;
+		status.reportFailure("Invalid baudrate: " + std::to_string(global::uartBaudRate));
+		std::this_thread::sleep_for(std::chrono::seconds(2)); // let the report reach the controller
 		return -1;
 	}
 
 	bool isOk = global::gnssClient.startListener(global::uartPort, *baudrate);
 	if(!isOk)
 	{
+		status.reportFailure("Failed to open " + global::uartPort);
+		std::this_thread::sleep_for(std::chrono::seconds(2)); // let the report reach the controller
 		return -1;
 	}
+	status.reportOk("UART " + global::uartPort + " @ " + std::to_string(global::uartBaudRate) + ", waiting for NMEA");
+	std::thread tstatus(statusThread);
+	tstatus.detach();
 	std::thread tzmq(clientThread);
 
 	Address addr(Ipv4::any(), Port(portNo));

@@ -62,6 +62,7 @@ void ExtrasMonitor::handleMessage(const std::string& payload)
 	const std::string name = j["service"].get<std::string>();
 	const bool ok = j["ok"].get<bool>();
 	const std::string msg = j.value("message", std::string{});
+	const bool optional = j.contains("optional") && j["optional"].is_boolean() && j["optional"].get<bool>();
 
 	const auto now = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -75,9 +76,11 @@ void ExtrasMonitor::handleMessage(const std::string& payload)
 	const bool wasHealthy = !isNew && s.ok && !isStale(s, now);
 	if(isNew || wasHealthy != ok || (!ok && s.message != msg))
 	{
-		std::cout << "ExtrasMonitor: service '" << name << "' " << (ok ? "OK" : "FAILED") << (msg.empty() ? "" : ": " + msg) << std::endl;
+		std::cout << "ExtrasMonitor: " << (optional ? "optional " : "") << "service '" << name << "' " << (ok ? "OK" : "FAILED")
+				  << (msg.empty() ? "" : ": " + msg) << std::endl;
 	}
 	s.ok = ok;
+	s.optional = optional;
 	s.message = msg;
 	s.data = j.contains("data") ? j["data"] : nlohmann::json::object();
 	if(j.contains("timeout_s") && j["timeout_s"].is_number() && j["timeout_s"].get<double>() > 0)
@@ -96,22 +99,31 @@ nlohmann::json ExtrasMonitor::produceStatus() const
 {
 	const auto now = std::chrono::steady_clock::now();
 	nlohmann::json services = nlohmann::json::object();
+	nlohmann::json optionalFailing = nlohmann::json::array();
 	bool allOk = true;
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for(const auto& [name, s] : m_services)
 	{
 		const bool stale = isStale(s, now);
 		const bool ok = s.ok && !stale;
-		allOk = allOk && ok;
+		if(!s.optional)
+		{
+			allOk = allOk && ok;
+		}
+		else if(!ok)
+		{
+			optionalFailing.push_back(name);
+		}
 		nlohmann::json e;
 		e["ok"] = ok;
+		e["optional"] = s.optional;
 		e["stale"] = stale;
 		e["message"] = stale ? "no report for more than " + std::to_string(static_cast<int>(s.timeoutS)) + " s" : s.message;
 		e["age_s"] = std::round(std::chrono::duration<double>(now - s.lastSeen).count() * 10) / 10.0;
 		e["data"] = s.data;
 		services[name] = e;
 	}
-	return {{"all_ok", allOk}, {"services", services}};
+	return {{"all_ok", allOk}, {"optional_failing", optionalFailing}, {"services", services}};
 }
 
 bool ExtrasMonitor::hasFailure() const

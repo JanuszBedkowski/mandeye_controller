@@ -49,10 +49,11 @@ void startZeroMQListener(const StatusCallback& callback)
 	}
 }
 
-StatusReporter::StatusReporter(std::string serviceName, std::chrono::milliseconds heartbeat, std::chrono::milliseconds timeout)
+StatusReporter::StatusReporter(std::string serviceName, std::chrono::milliseconds heartbeat, std::chrono::milliseconds timeout, bool optional)
 	: m_serviceName(std::move(serviceName))
 	, m_heartbeat(heartbeat)
 	, m_timeout(timeout)
+	, m_optional(optional)
 {
 	m_thread = std::thread(&StatusReporter::worker, this);
 }
@@ -115,6 +116,7 @@ void StatusReporter::worker()
 			j["ok"] = m_ok;
 			j["message"] = m_message;
 			j["timeout_s"] = std::chrono::duration<double>(m_timeout).count();
+			j["optional"] = m_optional;
 			j["data"] = m_data;
 			m_dirty = false;
 			lock.unlock();

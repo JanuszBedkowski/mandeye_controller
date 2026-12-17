@@ -24,8 +24,11 @@ nlohmann::json GNSSClient::produceStatus()
 {
 	nlohmann::json data;
 	data["init_success"] = init_succes;
-	std::lock_guard<std::mutex> lock(m_bufferMutex);
-	data["nmea"]["last_line"] = sanitize_ascii(m_lastLine);
+	{
+		std::lock_guard<std::mutex> lock(m_bufferMutex);
+		data["nmea"]["last_line"] = sanitize_ascii(m_lastLine);
+	}
+	std::lock_guard<std::mutex> lock(m_ggaMutex);
 	data["gga"]["time"]["h"] = lastGGA.time.hours;
 	data["gga"]["time"]["m"] = lastGGA.time.minutes;
 	data["gga"]["time"]["s"] = lastGGA.time.seconds;
@@ -93,6 +96,7 @@ void GNSSClient::worker()
 			if(is_valid)
 			{
 				errorCounter = 0;
+				m_messageCount++;
 				minmea_sentence_gga gga;
 				bool isGGA = minmea_parse_gga(&gga, line.c_str());
 				if(isGGA)

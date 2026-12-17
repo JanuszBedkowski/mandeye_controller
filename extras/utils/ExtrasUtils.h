@@ -42,14 +42,18 @@ void startZeroMQListener(const StatusCallback& callback);
 //!   ...
 //!   status.reportOk();
 //!
+//! An optional service (optional = true) is shown like any other, but its failure does not count against the
+//! controller's "all_ok" (e.g. it does not stop the per-chunk beep).
+//!
 //! Wire format (single ZMQ PUSH frame, usable from Python etc.):
-//!   {"service": "<name>", "ok": <bool>, "message": "<text>", "timeout_s": <double>, "data": {...}}
+//!   {"service": "<name>", "ok": <bool>, "message": "<text>", "timeout_s": <double>, "optional": <bool>, "data": {...}}
 class StatusReporter
 {
 public:
 	explicit StatusReporter(std::string serviceName,
 							std::chrono::milliseconds heartbeat = std::chrono::seconds(1),
-							std::chrono::milliseconds timeout = std::chrono::seconds(5));
+							std::chrono::milliseconds timeout = std::chrono::seconds(5),
+							bool optional = false);
 	~StatusReporter();
 	StatusReporter(const StatusReporter&) = delete;
 	StatusReporter& operator=(const StatusReporter&) = delete;
@@ -65,6 +69,7 @@ private:
 	const std::string m_serviceName;
 	const std::chrono::milliseconds m_heartbeat;
 	const std::chrono::milliseconds m_timeout;
+	const bool m_optional;
 	std::mutex m_mutex;
 	std::condition_variable m_cv;
 	bool m_ok = true;

@@ -56,7 +56,7 @@ private:
 
 	std::mutex m_ggaMutex;
 	std::string m_lastGGARaw;
-	minmea_sentence_gga lastGGA;
+	minmea_sentence_gga lastGGA{};
 	LibSerial::SerialPort m_serialPort;
 	std::thread m_serialPortThread;
 	std::string m_portName;

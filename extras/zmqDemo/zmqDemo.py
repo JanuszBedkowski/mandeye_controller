@@ -15,12 +15,15 @@ class StatusReporter:
     Sends the state immediately on change and re-sends it every `heartbeat` seconds, so the
     controller also notices a service that died or hung (no report within `timeout` => failed).
     Thread-safe, never blocks; if the controller is not running only the latest state is kept.
+    An `optional` service is shown like any other, but its failure does not clear the controller's
+    "all_ok" (e.g. it does not stop the per-chunk beep).
     """
 
-    def __init__(self, service, heartbeat=1.0, timeout=5.0):
+    def __init__(self, service, heartbeat=1.0, timeout=5.0, optional=False):
         self._service = service
         self._heartbeat = heartbeat
         self._timeout = timeout
+        self._optional = optional
         self._ok, self._message, self._data = True, "starting", {}
         self._dirty, self._running = True, True
         self._cv = threading.Condition()
@@ -62,6 +65,7 @@ class StatusReporter:
                     "ok": self._ok,
                     "message": self._message,
                     "timeout_s": self._timeout,
+                    "optional": self._optional,
                     "data": self._data,
                 })
                 self._dirty = False

@@ -18,7 +18,7 @@ void onChunkSaved(const std::string& path, bool saved)
 		std::string failing;
 		for(const auto& [name, service] : extras["services"].items())
 		{
-			if(!service["ok"].get<bool>())
+			if(!service["ok"].get<bool>() && !service["optional"].get<bool>())
 			{
 				failing += " " + name + " (" + service["message"].get<std::string>() + ")";
 			}

@@ -58,13 +58,16 @@
                 if (obj.hasOwnProperty('extras') && obj.extras && obj.extras.services)
                 {
                     var failed = [];
+                    var optionalFailed = [];
                     for (const [name, svc] of Object.entries(obj.extras.services))
                     {
-                        if (!svc.ok) failed.push(name + ": " + svc.message);
+                        // optional services (e.g. extra GNSS) only warn: they don't stop the chunk beep
+                        if (!svc.ok) (svc.optional ? optionalFailed : failed).push(name + ": " + svc.message);
                     }
                     var names = Object.keys(obj.extras.services);
-                    $('.extras').text(names.length == 0 ? "N/A" : (failed.length == 0 ? "OK (" + names.join(", ") + ")" : failed.join("; ")));
-                    $('.extras').css('color', failed.length == 0 ? '' : 'red');
+                    var problems = failed.concat(optionalFailed.map(m => m + " (optional)"));
+                    $('.extras').text(names.length == 0 ? "N/A" : (problems.length == 0 ? "OK (" + names.join(", ") + ")" : problems.join("; ")));
+                    $('.extras').css('color', failed.length > 0 ? 'red' : (optionalFailed.length > 0 ? 'orange' : ''));
                 }
                 else
                 {
