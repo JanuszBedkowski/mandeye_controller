@@ -30,10 +30,12 @@ Let the board warm up first (30 min after power-on) and measure for 20-60 min:
 internet NTP wanders by ~1 ms, i.e. ~1 ppm over 20 min, ~0.3 ppm over 60 min.
 """
 import argparse
+import fcntl
 import re
 import struct
 import subprocess
 import sys
+import termios
 import time
 
 import serial
@@ -44,6 +46,7 @@ MAX_PPB = 100000
 PKT_FMT = "<BQ3i3iiBB"  # sync 0xAA, timestamp_us, rate[3], acc[3], temp, gps_status, crc8
 PKT_LEN = struct.calcsize(PKT_FMT)  # 39
 SYNC = 0xAA
+GPS_PPS_OK = 0x02  # the STM32 accepted a PPS < 1.1 s ago: someone is sending $PTIME
 BIN_S = 10.0
 
 _CRC = []
@@ -155,6 +158,7 @@ def measure(ser, minutes):
     t0 = None
     last_ts = None
     restarts = 0
+    locked_seen = False
     start = time.time()
     end = start + minutes * 60.0
     settle = start + 3.0  # a lock in progress when the driver stopped ends within ~1 s
@@ -178,6 +182,19 @@ def measure(ser, minutes):
             continue
         ts = newest[1] / 1e6
         temps.append(newest[8] / 100.0)
+        # Locked to PPS: its phase is being set from outside, the fit is meaningless
+        if newest[9] & GPS_PPS_OK:
+            if not locked_seen:
+                print("  STM32 is locked to PPS (someone sends $PTIME?): waiting, then starting the fit over")
+            locked_seen = True
+            bins.clear()
+            t0 = None
+            last_ts = None
+            continue
+        if locked_seen:
+            locked_seen = False
+            restarts += 1
+            print("  STM32 freewheeling again, fit restarted")
         # The STM32 time jumped (reset or a $PTIME lock from elsewhere): start over
         if last_ts is not None and not (0 <= ts - last_ts < 1.0):
             restarts += 1
@@ -282,7 +299,9 @@ def main():
         subprocess.run(["sudo", "systemctl", "stop", SERVICE], check=True)
     ok = False
     try:
-        with serial.Serial(args.port, args.baud, timeout=0.05) as ser:
+        with serial.Serial(args.port, args.baud, timeout=0.05, exclusive=True) as ser:
+            # Also keep the driver out if systemd restarts it meanwhile
+            fcntl.ioctl(ser.fileno(), termios.TIOCEXCL)
             if args.measure is not None:
                 ok = run_measure(ser, args)
             else:

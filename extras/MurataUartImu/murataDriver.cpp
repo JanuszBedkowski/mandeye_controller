@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <Eigen/Geometry>
 #include <deque>
@@ -96,6 +98,13 @@ int uartBaud = 921600;
 // on the calibrated oscillator (gps_status 0x01: time valid, holding over).
 // 0 = never, negative = for as long as the driver runs.
 int sendPtimeSeconds = 180;
+// STM32 watchdog: with no valid packet for resetAfterSeconds, pulse the STM32's NRST (resetGpioChip /
+// resetGpioLine, via libgpiod's gpioset/gpioget; the user needs the gpio group). Seen after power-up:
+// the link stays garbled until the STM32 is reset. The wait doubles after each reset that doesn't
+// help (up to RESET_BACKOFF_MAX_S) and returns to resetAfterSeconds once packets flow. 0 = off.
+int resetAfterSeconds = 5;
+std::string resetGpioChip = "gpiochip4";
+int resetGpioLine = 21;
 mandeye::extras::StatusReporter* status = nullptr; // health reports to the controller, owned by main()
 } // namespace global
 
@@ -263,6 +272,18 @@ static void sendPtime(LibSerial::SerialPort& serial, int64_t& lastSent)
 	serial.Write("$" + body + tail);
 }
 
+static constexpr int RESET_BACKOFF_MAX_S = 300;
+
+// Pulses the STM32's NRST low for 20 ms, then reads the line back, which leaves it an input so the
+// board's pull-up releases the reset (an output left high would fight a debugger's reset).
+static bool resetStm32()
+{
+	const std::string line = std::to_string(global::resetGpioLine);
+	const std::string cmd = "gpioset -m time -u 20000 " + global::resetGpioChip + " " + line + "=0 && gpioget " +
+							global::resetGpioChip + " " + line + " > /dev/null";
+	return std::system(cmd.c_str()) == 0;
+}
+
 // ── IMU UART thread ──────────────────────────────────────────────────────────
 int murataThread()
 {
@@ -290,8 +311,11 @@ int murataThread()
 		std::cout << ", sending $PTIME for the first " << global::sendPtimeSeconds << " s";
 	std::cout << std::endl;
 	int64_t lastPtime = -1;
-	const auto ptimeStart = std::chrono::steady_clock::now();
+	auto ptimeStart = std::chrono::steady_clock::now();
 	bool sendingPtime = global::sendPtimeSeconds != 0;
+	auto lastValidPacket = std::chrono::steady_clock::now(); // or the last reset: when the watchdog's wait started
+	int resetWaitSeconds = global::resetAfterSeconds;
+	int resetCount = 0;
 
 	std::deque<ImuRow> buffer;
 	auto fileStartTime = std::chrono::steady_clock::now();
@@ -316,11 +340,35 @@ int murataThread()
 				sendPtime(serial, lastPtime);
 		}
 
+		// ── STM32 watchdog ────────────────────────────────────────────────────
+		if(global::resetAfterSeconds > 0 && std::chrono::steady_clock::now() - lastValidPacket >= std::chrono::seconds(resetWaitSeconds))
+		{
+			resetCount++;
+			const std::string msg = "No valid IMU packet for " + std::to_string(resetWaitSeconds) + " s (" + std::to_string(errCount) +
+									" bad bytes): resetting the STM32 (reset " + std::to_string(resetCount) + ")";
+			std::cerr << msg << std::endl;
+			if(global::status)
+				global::status->reportFailure(msg);
+			if(!resetStm32())
+				std::cerr << "STM32 reset failed: gpioset " << global::resetGpioChip << " " << global::resetGpioLine << std::endl;
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			serial.FlushIOBuffers();
+			// The STM32 starts without time: send $PTIME again for a full window.
+			ptimeStart = std::chrono::steady_clock::now();
+			sendingPtime = global::sendPtimeSeconds != 0;
+			lastPtime = -1;
+			lastValidPacket = std::chrono::steady_clock::now();
+			resetWaitSeconds = std::min(resetWaitSeconds * 2, RESET_BACKOFF_MAX_S);
+			errCount = 0;
+			statsTime = lastValidPacket;
+		}
+
 		// ── Sync on 0xAA ──────────────────────────────────────────────────────
+		// 200 ms timeouts, not 0 (= wait forever): the watchdog above must also run when the line is silent.
 		try
 		{
 			uint8_t b;
-			serial.ReadByte(b, 0);
+			serial.ReadByte(b, 200);
 			if(b != SYNC_BYTE)
 			{
 				errCount++;
@@ -328,7 +376,7 @@ int murataThread()
 			}
 			buf[0] = b;
 			for(size_t i = 1; i < PKT_SIZE; i++)
-				serial.ReadByte(buf[i], 0);
+				serial.ReadByte(buf[i], 200);
 		}
 		catch(const LibSerial::ReadTimeout&)
 		{
@@ -344,6 +392,12 @@ int murataThread()
 		ImuPacket pkt;
 		memcpy(&pkt, buf, PKT_SIZE);
 		pktCount++;
+		lastValidPacket = std::chrono::steady_clock::now();
+		if(resetWaitSeconds != global::resetAfterSeconds)
+		{
+			std::cout << "IMU packets flowing again after " << resetCount << " STM32 reset(s)" << std::endl;
+			resetWaitSeconds = global::resetAfterSeconds;
+		}
 
 		// ── Decode into row ───────────────────────────────────────────────────
 		ImuRow row;
@@ -485,6 +539,9 @@ int main(int argc, char** argv)
 	global::sendPtimeSeconds = std::stoi(getEnvString("EXTRA_MURATA_SEND_PTIME_S", std::to_string(global::sendPtimeSeconds)));
 	if(getEnvString("EXTRA_MURATA_SEND_PTIME", "1") == "0")
 		global::sendPtimeSeconds = 0;
+	global::resetAfterSeconds = std::stoi(getEnvString("EXTRA_MURATA_RESET_AFTER_S", std::to_string(global::resetAfterSeconds)));
+	global::resetGpioChip = getEnvString("EXTRA_MURATA_RESET_GPIO_CHIP", global::resetGpioChip);
+	global::resetGpioLine = std::stoi(getEnvString("EXTRA_MURATA_RESET_GPIO_LINE", std::to_string(global::resetGpioLine)));
 
 	std::cout << "Config: " << configPath << std::endl;
 	auto configJson = getConfig(configPath);
@@ -502,6 +559,12 @@ int main(int argc, char** argv)
 			global::sendPtimeSeconds = 0;
 		if(configJson.contains("send_ptime_s"))
 			global::sendPtimeSeconds = configJson["send_ptime_s"].get<int>();
+		if(configJson.contains("reset_after_s"))
+			global::resetAfterSeconds = configJson["reset_after_s"].get<int>();
+		if(configJson.contains("reset_gpio_chip"))
+			global::resetGpioChip = configJson["reset_gpio_chip"].get<std::string>();
+		if(configJson.contains("reset_gpio_line"))
+			global::resetGpioLine = configJson["reset_gpio_line"].get<int>();
 	}
 	else
 	{
@@ -514,6 +577,9 @@ int main(int argc, char** argv)
 		std::cout << "Created default config at " << configPath << std::endl;
 	}
 	std::cout << "UART: " << global::uartPort << " @ " << global::uartBaud << std::endl;
+	if(global::resetAfterSeconds > 0)
+		std::cout << "STM32 watchdog: reset via " << global::resetGpioChip << " line " << global::resetGpioLine << " after "
+				  << global::resetAfterSeconds << " s without valid packets" << std::endl;
 
 	mandeye::extras::StatusReporter status("murata_imu");
 	global::status = &status;
