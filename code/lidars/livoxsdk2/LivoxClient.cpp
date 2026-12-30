@@ -4,6 +4,8 @@
 #include "livox_lidar_def.h"
 #include <iostream>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace mandeye
 {
@@ -192,20 +194,27 @@ void LivoxClient::testThread()
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 
-		std::lock_guard<std::mutex> lcK(this->m_lidarInfoMutex);
-		for(auto& it : this->m_handleToSerialNumber)
+		// If a command cannot be sent (e.g. no route to the lidar), the SDK calls its callback in this thread, before it returns.
+		// The callbacks lock m_lidarInfoMutex, so it must not be held here while calling the SDK.
+		std::vector<std::pair<uint32_t, bool>> lidars; // handle, needs wake up
 		{
-			const auto& handle = it.first;
+			std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);
+			for(const auto& [handle, sn] : m_handleToSerialNumber)
+			{
+				const auto mode = m_LivoxLidarWorkMode.find(handle);
+				lidars.emplace_back(handle, mode != m_LivoxLidarWorkMode.end() && mode->second != kLivoxLidarNormal);
+			}
+		}
+
+		for(const auto& [handle, needsWakeUp] : lidars)
+		{
 			QueryLivoxLidarInternalInfo(handle, &LivoxClient::QueryInternalInfoCallback, this);
 
 			// wakey wakey sleepy head - if lidar is sleeping, wake it up
-			if(auto it = m_LivoxLidarWorkMode.find(handle); it != m_LivoxLidarWorkMode.end())
+			if(needsWakeUp)
 			{
-				if(it->second != kLivoxLidarNormal)
-				{
-					std::cout << "wakey wakey lidar with handle" << it->first << std::endl;
-					SetLivoxLidarWorkMode(handle, kLivoxLidarNormal, &LivoxClient::WorkModeCallback, this);
-				}
+				std::cout << "wakey wakey lidar with handle" << handle << std::endl;
+				SetLivoxLidarWorkMode(handle, kLivoxLidarNormal, &LivoxClient::WorkModeCallback, this);
 			}
 		}
 	}
